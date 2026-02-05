@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>EPQ - Felix Boyd - Exibition</title>
+  <style>
+    html, body { margin:0; height:100%; overflow:hidden; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; touch-action:none; }
+    #ui {
+      position:absolute; top:12px; left:12px; z-index:10;
+      background: rgba(255,255,255,0.95);
+      border: 1px solid rgba(0,0,0,0.12);
+      border-radius: 12px;
+      padding: 12px;
+      width: 360px;
+      box-shadow: 0 10px 26px rgba(0,0,0,0.14);
+    }
+    #ui h1 { margin:0 0 8px; font-size: 14px; }
+    .row { margin: 10px 0; }
+    label { display:block; font-size:12px; opacity:0.75; margin-bottom:4px; }
+    textarea { width:100%; box-sizing:border-box; min-height: 70px; resize: vertical; }
+    .btnrow { display:flex; flex-wrap:wrap; gap:8px; }
+    button {
+      border: 1px solid rgba(0,0,0,0.15);
+      background: white;
+      padding: 8px 10px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    button:hover { background:#f6f6f6; }
+    button[disabled] { opacity:0.5; cursor:not-allowed; }
+    #status { font-size:12px; padding: 8px; border-radius: 10px; background:#f4f4f4; line-height:1.3; }
+    .pill {
+      display:inline-flex; gap:6px; align-items:center;
+      padding: 6px 10px; border-radius: 999px;
+      border: 1px solid rgba(0,0,0,0.12); background: #fff;
+      font-size: 12px;
+    }
+    input[type="range"] { width: 100%; }
+    #topTip {
+      position:absolute; right:12px; top:12px; z-index:10;
+      background: rgba(0,0,0,0.55); color:#fff;
+      padding: 10px 12px; border-radius: 12px; font-size: 12px; max-width: 380px;
+      line-height: 1.35;
+    }
+    code { background: rgba(255,255,255,0.15); padding: 1px 6px; border-radius: 6px; }
+
+    /* Tap-to-move hint */
+    #tapHint {
+      margin-top: 6px;
+      font-size: 12px;
+      opacity: 0.85;
+    }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <h1>EPQ - Felix Boyd - Exibition</h1>
+
+    <div class="row">
+      <span class="pill"><b>Mode:</b> <span id="modeLabel">Creator</span></span>
+      <div style="height:8px"></div>
+      <div class="btnrow">
+        <button id="creatorBtn">Creator mode</button>
+        <button id="visitorBtn">Visitor mode</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <label>Upload artwork image</label>
+      <input id="file" type="file" accept="image/*" />
+    </div>
+
+    <div class="row">
+      <label>Label text (shown under artwork)</label>
+      <textarea id="caption" placeholder="Title, medium, year, short notes..."></textarea>
+    </div>
+
+    <div class="row btnrow">
+      <button id="placeBtn" disabled>Place (tap a wall)</button>
+      <button id="deleteBtn" disabled>Delete selected</button>
+      <button id="clearBtn">Clear all</button>
+    </div>
+
+    <div class="row">
+      <label>Resize selected (width in metres)</label>
+      <input id="widthSlider" type="range" min="0.5" max="3.0" step="0.05" value="1.2" disabled />
+      <div style="display:flex; justify-content:space-between; font-size:12px; opacity:0.8;">
+        <span>0.5m</span><span id="widthValue">1.20m</span><span>3.0m</span>
+      </div>
+    </div>
+
+    <div class="row btnrow">
+      <button id="saveBtn">Save layout</button>
+      <button id="loadBtn">Load layout</button>
+    </div>
+
+    <div class="row" id="status">
+      Status: Upload an image, tap “Place”, then tap a wall.
+      <div id="tapHint"><b>Visitor:</b> tap where you want to walk to. Keyboard works too (WASD / arrows).</div>
+    </div>
+  </div>
+
+  <div id="topTip">
+    <b>Visitor controls:</b> Tap-to-walk. Also works with <code>WASD</code> / arrow keys if you have a keyboard.<br/>
+    <b>Rooms:</b> change <code>ROOM_COUNT</code>. <b>Snap:</b> change <code>SNAP_METERS</code>.
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://unpkg.com/three@0.160.0/build/three.module.js";
+    import { TransformControls } from "https://unpkg.com/three@0.160.0/examples/jsm/controls/TransformControls.js";
+
+    // ============= CONFIG =============
+    const ROOM_COUNT = 3;
+    const ROOM_W = 12, ROOM_D = 12, ROOM_H = 4, CORRIDOR_L = 6;
+    const SNAP_METERS = 0.25;
+
+    // Tap-to-walk tuning
+    const TAP_MOVE_SPEED = 3.2;     // m/s
+    const TAP_ARRIVE_DIST = 0.25;   // metres to consider "arrived"
+
+    // ============= Scene =============
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xf1f1f1);
+
+    const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 300);
+    camera.position.set(0, 1.6, 6);
+
+    const renderer = new THREE.WebGLRenderer({ antialias:true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.0));
+    const dir = new THREE.DirectionalLight(0xffffff, 0.75);
+    dir.position.set(8, 10, 6);
+    scene.add(dir);
+
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(200, 200),
+      new THREE.MeshStandardMaterial({ color: 0xe7e7e7, roughness: 0.95 })
+    );
+    floor.rotation.x = -Math.PI/2;
+    floor.userData.isFloor = true;
+    scene.add(floor);
+
+    // Rooms
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+    const walls = [];
+    function addWall(w, h, pos, rotY) {
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat);
+      mesh.position.copy(pos);
+      mesh.rotation.y = rotY;
+      mesh.userData.isWall = true;
+      scene.add(mesh);
+      walls.push(mesh);
+      return mesh;
+    }
+    for (let i = 0; i < ROOM_COUNT; i++) {
+      const cz = -i * (ROOM_D + CORRIDOR_L);
+      const cy = ROOM_H/2;
+      addWall(ROOM_W, ROOM_H, new THREE.Vector3(0, cy, cz - ROOM_D/2), 0);
+      addWall(ROOM_W, ROOM_H, new THREE.Vector3(0, cy, cz + ROOM_D/2), Math.PI);
+      addWall(ROOM_D, ROOM_H, new THREE.Vector3(-ROOM_W/2, cy, cz), Math.PI/2);
+      addWall(ROOM_D, ROOM_H, new THREE.Vector3( ROOM_W/2, cy, cz), -Math.PI/2);
+
+      const ceil = new THREE.Mesh(
+        new THREE.PlaneGeometry(ROOM_W, ROOM_D),
+        new THREE.MeshStandardMaterial({ color: 0xf8f8f8, roughness: 1 })
+      );
+      ceil.position.set(0, ROOM_H, cz);
+      ceil.rotation.x = Math.PI/2;
+      scene.add(ceil);
+    }
+
+    // ============= UI =============
+    const modeLabel = document.getElementById("modeLabel");
+    const fileInput = document.getElementById("file");
+    const captionInput = document.getElementById("caption");
+    const placeBtn = document.getElementById("placeBtn");
+    const deleteBtn = document.getElementById("deleteBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const saveBtn = document.getElementById("saveBtn");
+    const loadBtn = document.getElementById("loadBtn");
+    const widthSlider = document.getElementById("widthSlider");
+    const widthValue = document.getElementById("widthValue");
+    const creatorBtn = document.getElementById("creatorBtn");
+    const visitorBtn = document.getElementById("visitorBtn");
+    const statusEl = document.getElementById("status");
+    const setStatus = (msg) => { statusEl.firstChild.textContent = "Status: " + msg; };
+
+    let mode = "creator";
+    let placingMode = false;
+    let selectedImageDataURL = null;
+
+    // ============= Creator transform gizmo =============
+    const tcontrols = new TransformControls(camera, renderer.domElement);
+    tcontrols.setSpace("world");
+    tcontrols.visible = false;
+    scene.add(tcontrols);
+
+    // ============= Data =============
+    const placedWorks = []; // {group,imgDataURL,caption,aspect,widthMeters,frame,art,label}
+
+    // ============= Helpers =============
+    function fileToDataURL(file) {
+      return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+    }
+    const snap = (n, step) => Math.round(n / step) * step;
+    const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+    function makeLabelMesh(text) {
+      const padding = 18, maxWidth = 640, fontSize = 24, lineHeight = 32;
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      ctx.font = `${fontSize}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+
+      const words = (text || "").trim().split(/\s+/).filter(Boolean);
+      const lines = [];
+      let line = "";
+      for (const w of words.length ? words : ["(no label)"]) {
+        const test = line ? line + " " + w : w;
+        if (ctx.measureText(test).width > maxWidth) {
+          if (line) lines.push(line);
+          line = w;
+        } else line = test;
+      }
+      if (line) lines.push(line);
+
+      const textW = Math.min(maxWidth, Math.max(...lines.map(l => ctx.measureText(l).width), 220));
+      const textH = lines.length * lineHeight;
+      canvas.width = Math.ceil(textW + padding*2);
+      canvas.height = Math.ceil(textH + padding*2);
+
+      ctx.fillStyle = "rgba(255,255,255,0.96)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = "rgba(0,0,0,0.20)";
+      ctx.strokeRect(0.5,0.5,canvas.width-1, canvas.height-1);
+
+      ctx.font = `${fontSize}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+      ctx.fillStyle = "rgba(0,0,0,0.86)";
+      ctx.textBaseline = "top";
+      let y = padding;
+      for (const l of lines) { ctx.fillText(l, padding, y); y += lineHeight; }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+
+      const a = canvas.width / canvas.height;
+      const labelH = 0.28;
+      const labelW = labelH * a;
+
+      return new THREE.Mesh(
+        new THREE.PlaneGeometry(labelW, labelH),
+        new THREE.MeshStandardMaterial({ map: tex, roughness: 1 })
+      );
+    }
+
+    function setArtworkWidth(item, widthMeters) {
+      item.widthMeters = widthMeters;
+      const h = widthMeters / item.aspect;
+
+      item.frame.geometry.dispose();
+      item.frame.geometry = new THREE.PlaneGeometry(widthMeters, h);
+
+      item.art.geometry.dispose();
+      item.art.geometry = new THREE.PlaneGeometry(widthMeters*0.94, h*0.94);
+
+      item.group.remove(item.label);
+      item.label = makeLabelMesh(item.caption || "(no label)");
+      item.label.position.set(0, -h/2 - 0.24, 0.003);
+      item.group.add(item.label);
+    }
+
+    function getWallNormalWorld(hit) {
+      const normalLocal = hit.face?.normal?.clone() ?? new THREE.Vector3(0,0,1);
+      normalLocal.transformDirection(hit.object.matrixWorld);
+      return normalLocal;
+    }
+
+    function createArtwork(imgDataURL, caption, hitPoint, wallNormalWorld, baseWidth=1.2) {
+      const tex = new THREE.TextureLoader().load(imgDataURL);
+      tex.colorSpace = THREE.SRGBColorSpace;
+
+      const img = new Image();
+      img.src = imgDataURL;
+
+      const group = new THREE.Group();
+      group.userData.isArtwork = true;
+
+      const n = wallNormalWorld.clone().normalize();
+      group.rotation.y = Math.atan2(n.x, n.z) + Math.PI;
+
+      let pos = hitPoint.clone().add(n.clone().multiplyScalar(0.03));
+      if (Math.abs(n.z) > Math.abs(n.x)) { pos.x = snap(pos.x, SNAP_METERS); pos.y = snap(pos.y, SNAP_METERS); }
+      else { pos.z = snap(pos.z, SNAP_METERS); pos.y = snap(pos.y, SNAP_METERS); }
+      pos.y = clamp(pos.y, 0.8, ROOM_H - 0.9);
+      group.position.copy(pos);
+      group.position.y += 1.2;
+
+      let aspect = 4/3;
+
+      const frame = new THREE.Mesh(
+        new THREE.PlaneGeometry(baseWidth, baseWidth/aspect),
+        new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.6 })
+      );
+      group.add(frame);
+
+      const art = new THREE.Mesh(
+        new THREE.PlaneGeometry(baseWidth*0.94, (baseWidth/aspect)*0.94),
+        new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85 })
+      );
+      art.position.z = 0.002;
+      group.add(art);
+
+      const label = makeLabelMesh(caption || "(no label)");
+      label.position.set(0, -(baseWidth/aspect)/2 - 0.24, 0.003);
+      group.add(label);
+
+      const item = { group, imgDataURL, caption, aspect, widthMeters: baseWidth, frame, art, label };
+      placedWorks.push(item);
+      scene.add(group);
+
+      img.onload = () => { item.aspect = img.width / img.height; setArtworkWidth(item, item.widthMeters); };
+      return item;
+    }
+
+    function getArtworkItemFromObject(obj) {
+      let o = obj;
+      while (o) {
+        if (o.userData && o.userData.isArtwork) return placedWorks.find(w => w.group === o) || null;
+        o = o.parent;
+      }
+      return null;
+    }
+
+    // ============= Selection =============
+    let selected = null;
+    function select(item) {
+      selected = item;
+      deleteBtn.disabled = false;
+      widthSlider.disabled = false;
+      widthSlider.value = item.widthMeters.toFixed(2);
+      widthValue.textContent = `${Number(widthSlider.value).toFixed(2)}m`;
+      tcontrols.attach(item.group);
+      tcontrols.visible = true;
+      tcontrols.setMode("translate");
+      setStatus("Selected. Drag gizmo to move (snaps). Use ring to rotate. Resize with slider.");
+    }
+    function deselect() {
+      selected = null;
+      deleteBtn.disabled = true;
+      widthSlider.disabled = true;
+      tcontrols.detach();
+      tcontrols.visible = false;
+    }
+
+    // Snap while dragging
+    const raycaster = new THREE.Raycaster();
+    tcontrols.addEventListener("objectChange", () => {
+      if (!selected) return;
+
+      const origin = selected.group.position.clone();
+      const dirs = [new THREE.Vector3(0,0,-1), new THREE.Vector3(0,0,1), new THREE.Vector3(-1,0,0), new THREE.Vector3(1,0,0)];
+      let best = null;
+
+      for (const d of dirs) {
+        raycaster.set(origin, d);
+        const hits = raycaster.intersectObjects(walls, false);
+        if (hits.length) {
+          const h = hits[0];
+          if (!best || h.distance < best.distance) best = h;
+        }
+      }
+      if (best && best.distance < 0.8) {
+        const n = getWallNormalWorld(best).normalize();
+        if (Math.abs(n.z) > Math.abs(n.x)) {
+          selected.group.position.x = snap(selected.group.position.x, SNAP_METERS);
+          selected.group.position.y = snap(selected.group.position.y, SNAP_METERS);
+        } else {
+          selected.group.position.z = snap(selected.group.position.z, SNAP_METERS);
+          selected.group.position.y = snap(selected.group.position.y, SNAP_METERS);
+        }
+      }
+    });
+
+    // ============= Modes =============
+    function setMode(next) {
+      mode = next;
+      modeLabel.textContent = next === "creator" ? "Creator" : "Visitor";
+      placingMode = false;
+
+      if (mode === "visitor") {
+        deselect();
+        tcontrols.visible = false;
+        setStatus("Visitor mode: tap to walk. WASD/arrow keys also work if you have a keyboard.");
+      } else {
+        setStatus("Creator mode: tap artwork to select; tap Place then tap a wall to hang.");
+      }
+    }
+    creatorBtn.onclick = () => setMode("creator");
+    visitorBtn.onclick = () => setMode("visitor");
+
+    // ============= Keyboard movement (visitor) =============
+    const keys = { w:false,a:false,s:false,d:false, up:false,down:false,left:false,right:false, space:false, shift:false };
+    window.addEventListener("keydown", (e) => {
+      if (e.code==="KeyW") keys.w=true;
+      if (e.code==="KeyA") keys.a=true;
+      if (e.code==="KeyS") keys.s=true;
+      if (e.code==="KeyD") keys.d=true;
+      if (e.code==="ArrowUp") keys.up=true;
+      if (e.code==="ArrowDown") keys.down=true;
+      if (e.code==="ArrowLeft") keys.left=true;
+      if (e.code==="ArrowRight") keys.right=true;
+      if (e.code==="Space") keys.space=true;
+      if (e.code==="ShiftLeft"||e.code==="ShiftRight") keys.shift=true;
+    });
+    window.addEventListener("keyup", (e) => {
+      if (e.code==="KeyW") keys.w=false;
+      if (e.code==="KeyA") keys.a=false;
+      if (e.code==="KeyS") keys.s=false;
+      if (e.code==="KeyD") keys.d=false;
+      if (e.code==="ArrowUp") keys.up=false;
+      if (e.code==="ArrowDown") keys.down=false;
+      if (e.code==="ArrowLeft") keys.left=false;
+      if (e.code==="ArrowRight") keys.right=false;
+      if (e.code==="Space") keys.space=false;
+      if (e.code==="ShiftLeft"||e.code==="ShiftRight") keys.shift=false;
+    });
+
+    // ============= Tap-to-walk (visitor) =============
+    const pointer = new THREE.Vector2();
+    let tapTarget = null; // THREE.Vector3
+    let isPointerDown = false;
+    let dragMoved = false;
+    let lastX = 0, lastY = 0;
+
+    function setTapTarget(worldPoint) {
+      tapTarget = worldPoint.clone();
+      tapTarget.y = 1.6; // keep at eye height
+    }
+
+    // Touch-look: drag to look (both modes; but mainly visitor)
+    function applyLookDrag(dx, dy) {
+      const lookSpeed = 0.0022;
+      yaw -= dx * lookSpeed;
+      pitch -= dy * lookSpeed;
+      pitch = clamp(pitch, -1.2, 1.2);
+
+      camera.rotation.set(pitch, yaw, 0, "YXZ");
+    }
+
+    // ============= UI actions =============
+    fileInput.addEventListener("change", async () => {
+      const f = fileInput.files?.[0];
+      if (!f) return;
+      selectedImageDataURL = await fileToDataURL(f);
+      placeBtn.disabled = false;
+      setStatus("Image selected. Tap Place, then tap a wall.");
+    });
+
+    placeBtn.addEventListener("click", () => {
+      if (!selectedImageDataURL) return;
+      if (mode !== "creator") setMode("creator");
+      placingMode = true;
+      setStatus("Placing mode ON: tap a wall to snap artwork into place.");
+    });
+
+    deleteBtn.addEventListener("click", () => {
+      if (!selected) return;
+      scene.remove(selected.group);
+      const idx = placedWorks.indexOf(selected);
+      if (idx >= 0) placedWorks.splice(idx, 1);
+      deselect();
+      setStatus("Deleted selected artwork.");
+    });
+
+    clearBtn.addEventListener("click", () => {
+      for (const w of placedWorks) scene.remove(w.group);
+      placedWorks.length = 0;
+      deselect();
+      setStatus("Cleared all artworks.");
+    });
+
+    widthSlider.addEventListener("input", () => {
+      widthValue.textContent = `${Number(widthSlider.value).toFixed(2)}m`;
+      if (selected) setArtworkWidth(selected, Number(widthSlider.value));
+    });
+
+    saveBtn.addEventListener("click", () => {
+      const data = placedWorks.map(w => ({
+        img: w.imgDataURL, caption: w.caption, aspect: w.aspect, width: w.widthMeters,
+        pos: w.group.position.toArray(), rotY: w.group.rotation.y
+      }));
+      localStorage.setItem("epq_gallery_layout_v1", JSON.stringify(data));
+      setStatus("Saved layout to this browser.");
+    });
+
+    loadBtn.addEventListener("click", () => {
+      const raw = localStorage.getItem("epq_gallery_layout_v1");
+      if (!raw) { setStatus("No saved layout found."); return; }
+      for (const w of placedWorks) scene.remove(w.group);
+      placedWorks.length = 0;
+      deselect();
+
+      const data = JSON.parse(raw);
+      for (const d of data) {
+        const dummyN = new THREE.Vector3(0,0,1);
+        const item = createArtwork(d.img, d.caption, new THREE.Vector3(...d.pos), dummyN, d.width);
+        item.group.position.fromArray(d.pos);
+        item.group.rotation.y = d.rotY;
+        item.caption = d.caption;
+        item.aspect = d.aspect || item.aspect;
+        setArtworkWidth(item, d.width);
+      }
+      setStatus("Loaded layout.");
+    });
+
+    // ============= Pointer handling =============
+    function isClickOnUI(target) {
+      return !!target.closest && !!target.closest("#ui");
+    }
+
+    window.addEventListener("pointerdown", (e) => {
+      if (isClickOnUI(e.target)) return;
+      isPointerDown = true;
+      dragMoved = false;
+      lastX = e.clientX; lastY = e.clientY;
+    });
+
+    window.addEventListener("pointermove", (e) => {
+      if (!isPointerDown) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX; lastY = e.clientY;
+
+      // If finger/mouse drags, treat as look
+      if (Math.abs(dx) + Math.abs(dy) > 2) {
+        dragMoved = true;
+        applyLookDrag(dx, dy);
+      }
+    });
+
+    window.addEventListener("pointerup", (e) => {
+      if (isClickOnUI(e.target)) return;
+      isPointerDown = false;
+
+      // If it was a drag, don't treat as tap target
+      if (dragMoved) return;
+
+      // Raycast
+      pointer.x = (e.clientX / innerWidth) * 2 - 1;
+      pointer.y = -(e.clientY / innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+
+      if (mode === "creator") {
+        if (placingMode) {
+          const hits = raycaster.intersectObjects(walls, false);
+          if (!hits.length) return;
+          const hit = hits[0];
+          const n = getWallNormalWorld(hit);
+          const cap = captionInput.value.trim();
+          const baseW = Number(widthSlider.value || 1.2);
+          const item = createArtwork(selectedImageDataURL, cap, hit.point, n, baseW);
+          placingMode = false;
+          select(item);
+          return;
+        }
+        const hits = raycaster.intersectObjects(scene.children, true);
+        if (!hits.length) { deselect(); return; }
+        const item = getArtworkItemFromObject(hits[0].object);
+        if (item) select(item); else deselect();
+        return;
+      }
+
+      // Visitor: tap-to-walk (tap floor)
+      const hits = raycaster.intersectObject(floor, false);
+      if (hits.length) setTapTarget(hits[0].point);
+    });
+
+    // ============= Movement loop =============
+    function clampToWorld() {
+      const minZ = -(ROOM_COUNT-1) * (ROOM_D + CORRIDOR_L) - ROOM_D/2 - 1;
+      const maxZ = ROOM_D/2 + 1;
+      camera.position.z = clamp(camera.position.z, minZ, maxZ);
+      camera.position.x = clamp(camera.position.x, -ROOM_W/2 - 2, ROOM_W/2 + 2);
+      camera.position.y = clamp(camera.position.y, 0.6, 3.6);
+    }
+
+    const clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+
+      if (mode === "visitor") {
+        // Keyboard movement
+        const forward = (keys.w || keys.up) ? 1 : 0;
+        const back = (keys.s || keys.down) ? 1 : 0;
+        const left = (keys.a || keys.left) ? 1 : 0;
+        const right = (keys.d || keys.right) ? 1 : 0;
+
+        let moveX = (right - left);
+        let moveZ = (forward - back);
+
+        // Tap target movement (blended in)
+        if (tapTarget) {
+          const to = new THREE.Vector3(tapTarget.x - camera.position.x, 0, tapTarget.z - camera.position.z);
+          const dist = to.length();
+          if (dist < TAP_ARRIVE_DIST) {
+            tapTarget = null;
+          } else {
+            to.normalize();
+            // Move toward target regardless of current facing direction
+            const step = TAP_MOVE_SPEED * dt;
+            camera.position.x += to.x * step;
+            camera.position.z += to.z * step;
+          }
+        }
+
+        // Apply keyboard relative to facing direction
+        if (moveX !== 0 || moveZ !== 0) {
+          const v = new THREE.Vector3(moveX, 0, -moveZ);
+          v.normalize();
+
+          // Rotate by yaw (camera facing)
+          const sin = Math.sin(yaw), cos = Math.cos(yaw);
+          const world = new THREE.Vector3(
+            v.x * cos - v.z * sin,
+            0,
+            v.x * sin + v.z * cos
+          );
+
+          const speed = 3.3;
+          camera.position.addScaledVector(world, speed * dt);
+          tapTarget = null; // keyboard overrides tap target
+        }
+
+        if (keys.space) camera.position.y += 2.2 * dt;
+        if (keys.shift) camera.position.y -= 2.2 * dt;
+
+        clampToWorld();
+      }
+
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    window.addEventListener("resize", () => {
+      camera.aspect = innerWidth/innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    // Start in Creator mode
+    setMode("creator");
+  </script>
+</body>
+</html>
